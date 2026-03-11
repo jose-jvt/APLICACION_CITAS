@@ -1,8 +1,9 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { format, getDay } from 'date-fns';
 import Link from 'next/link';
-import { ArrowLeft, Calendar as CalendarIcon, Clock, CheckCircle, ArrowRight, Building2 } from 'lucide-react';
+import { ArrowLeft, Calendar as CalendarIcon, Clock, CheckCircle, ArrowRight, Building2, AlertTriangle } from 'lucide-react';
 import { useRouter } from "next/navigation";
 import api from '@/lib/api';
 
@@ -21,7 +22,53 @@ export default function ReservarPage() {
   const [unavailableTimes, setUnavailableTimes] = useState<{start: string, end: string}[]>([]);
   const [error, setError] = useState("");
 
-  const timeSlots = ["09:00", "10:00", "11:30", "16:00", "17:00", "18:30"];
+  const [selectedCompanyData, setSelectedCompanyData] = useState<any>(null);
+
+  const getTimeSlotsForDate = () => {
+    if (!selectedCompanyData || !selectedDate) return [];
+    
+    const date = new Date(selectedDate + 'T00:00:00');
+    const day = getDay(date); // 0=Sun, 1=Mon, ..., 6=Sat
+    const interval = selectedCompanyData.calendar_interval || 30;
+
+    // Filter horarios for this day
+    const dayHorarios = (selectedCompanyData.horarios || []).filter((h: any) => h.dia === day);
+    
+    if (dayHorarios.length === 0) {
+      // Fallback to legacy fields if no specific horarios are defined for this day
+      // But only if working_days matches. This is for backward compatibility.
+      const workingDays = (selectedCompanyData.working_days || "").split(',').map(Number);
+      if (workingDays.includes(day)) {
+        const slots = [];
+        const start = selectedCompanyData.work_start || "09:00";
+        const end = selectedCompanyData.work_end || "18:00";
+        let current = new Date(`2000-01-01T${start.substring(0, 5)}:00`);
+        const endTime = new Date(`2000-01-01T${end.substring(0, 5)}:00`);
+        while (current < endTime) {
+          slots.push(format(current, 'HH:mm'));
+          current = new Date(current.getTime() + interval * 60000);
+        }
+        return slots;
+      }
+      return [];
+    }
+
+    const slots: string[] = [];
+    dayHorarios.forEach((h: any) => {
+      let current = new Date(`2000-01-01T${h.hora_inicio.substring(0, 5)}:00`);
+      const endTime = new Date(`2000-01-01T${h.hora_fin.substring(0, 5)}:00`);
+      while (current < endTime) {
+        slots.push(format(current, 'HH:mm'));
+        current = new Date(current.getTime() + interval * 60000);
+      }
+    });
+
+    return sortedUnique(slots);
+  };
+
+  const sortedUnique = (arr: string[]) => Array.from(new Set(arr)).sort();
+
+  const timeSlots = getTimeSlotsForDate();
 
   useEffect(() => {
     // Ensure the user is authenticated before they can book
@@ -34,7 +81,7 @@ export default function ReservarPage() {
     // Fetch available companies
     const fetchCompanies = async () => {
       try {
-        const response = await api.get('users/companies/');
+        const response = await api.get('empresas/');
         setCompanies(response.data);
       } catch (err) {
         console.error("No se pudieron cargar las empresas", err);
@@ -46,14 +93,19 @@ export default function ReservarPage() {
     fetchCompanies();
   }, [router]);
 
-  // Fetch services when a company is selected
   useEffect(() => {
-    if (!selectedCompany) return;
+    if (!selectedCompany) {
+      setSelectedCompanyData(null);
+      return;
+    }
     
+    const company = companies.find(c => c.id === selectedCompany);
+    setSelectedCompanyData(company);
+
     const fetchServices = async () => {
       setIsLoadingServices(true);
       try {
-        const response = await api.get(`services/?empresa=${selectedCompany}`);
+        const response = await api.get(`servicios/?empresa=${selectedCompany}`);
         setServices(response.data);
       } catch (err) {
         console.error("No se pudieron cargar los servicios", err);
@@ -165,6 +217,20 @@ export default function ReservarPage() {
     return false;
   };
 
+  const isWorkingDay = (dateStr: string) => {
+    if (!selectedCompanyData || !dateStr) return true;
+    const date = new Date(dateStr + 'T00:00:00');
+    const day = getDay(date); // 0=Sun, 1=Mon, ..., 6=Sat
+    
+    // Check if there are specific horarios for this day
+    const hasHorarios = (selectedCompanyData.horarios || []).some((h: any) => h.dia === day);
+    if (hasHorarios) return true;
+
+    // Fallback to legacy working_days
+    const workingDays = (selectedCompanyData.working_days || "").split(',').map(Number);
+    return workingDays.includes(day);
+  };
+
   const isStepValid = () => {
     if (step === 1) return selectedCompany !== null;
     if (step === 2) return selectedService !== null;
@@ -262,7 +328,7 @@ export default function ReservarPage() {
                               <Building2 className="w-5 h-5" />
                             </div>
                             <div>
-                              <span className="block font-bold text-slate-900 capitalize">{company.first_name}</span>
+                              <span className="block font-bold text-slate-900 capitalize">{company.name}</span>
                               <span className="block text-sm text-slate-500">{company.email}</span>
                             </div>
                           </div>
@@ -279,7 +345,7 @@ export default function ReservarPage() {
             <div className="space-y-6 animate-fade-in">
               <div className="text-center mb-6">
                 <h2 className="text-2xl font-bold text-slate-900">Selecciona un servicio</h2>
-                <p className="text-slate-500">De <span className="capitalize font-medium text-slate-700">{companies.find(c => c.id === selectedCompany)?.first_name}</span></p>
+                <p className="text-slate-500">De <span className="capitalize font-medium text-slate-700">{companies.find(c => c.id === selectedCompany)?.name}</span></p>
               </div>
 
               <div className="space-y-3">
@@ -344,15 +410,21 @@ export default function ReservarPage() {
                     </div>
                     <input 
                       type="date"
-                      className="input-field pl-10 cursor-pointer"
+                      className={`input-field pl-10 cursor-pointer ${selectedDate && !isWorkingDay(selectedDate) ? 'border-red-300 bg-red-50' : ''}`}
                       value={selectedDate}
                       onChange={(e) => setSelectedDate(e.target.value)}
                       min={new Date().toISOString().split('T')[0]}
                     />
                   </div>
+                  {selectedDate && !isWorkingDay(selectedDate) && (
+                    <p className="text-xs text-red-600 mt-1 font-medium flex items-center gap-1">
+                      <AlertTriangle className="w-3 h-3" />
+                      Esta empresa no trabaja los {format(new Date(selectedDate + 'T00:00:00'), 'EEEE', { locale: require('date-fns/locale').es })}.
+                    </p>
+                  )}
                 </div>
 
-                {selectedDate && (
+                {selectedDate && isWorkingDay(selectedDate) && (
                   <div className="pt-4 border-t border-slate-100">
                     <label className="block text-sm font-medium text-slate-700 mb-3">Horarios disponibles</label>
                     <div className="grid grid-cols-3 gap-3">

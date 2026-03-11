@@ -1,13 +1,10 @@
 from rest_framework import viewsets, permissions, status
 from rest_framework.response import Response
 from rest_framework.decorators import action
-from django.contrib.auth import get_user_model
-from .models import Service, Appointment
-from .serializers import CustomUserSerializer, ServiceSerializer, AppointmentSerializer
-from django.utils.dateparse import parse_date
-import datetime
-
-CustomUser = get_user_model()
+from django.db.models import Q
+from .models import CustomUser, Appointment
+from .serializers import CustomUserSerializer, AppointmentSerializer
+from business.models import BusinessHour
 
 class UserViewSet(viewsets.ModelViewSet):
     queryset = CustomUser.objects.all()
@@ -15,102 +12,74 @@ class UserViewSet(viewsets.ModelViewSet):
     
     def get_permissions(self):
         if self.action == 'create':
-            permission_classes = [permissions.AllowAny]
-        elif self.action in ['me', 'companies']:
-            permission_classes = [permissions.IsAuthenticated]
-        else:
-            permission_classes = [permissions.IsAdminUser]
-        return [permission() for permission in permission_classes]
+            return [permissions.AllowAny()]
+        return [permissions.IsAuthenticated()]
 
-    @action(detail=False, methods=['get'])
+    @action(detail=False, methods=['GET', 'PATCH'], permission_classes=[permissions.IsAuthenticated])
     def me(self, request):
-        serializer = self.get_serializer(request.user)
+        user = request.user
+        if request.method == 'PATCH':
+            serializer = self.get_serializer(user, data=request.data, partial=True)
+            serializer.is_valid(raise_exception=True)
+            serializer.save()
+            return Response(serializer.data)
+        
+        serializer = self.get_serializer(user)
         return Response(serializer.data)
 
-    @action(detail=False, methods=['get'])
+    @action(detail=False, methods=['GET'])
     def companies(self, request):
-        # Return all users who are marked as companies
-        companies = CustomUser.objects.filter(is_company=True)
-        serializer = self.get_serializer(companies, many=True)
+        # We also need a way to list companies for the client.
+        # But this might be better in business/views.py.
+        # For now, I'll keep it or redirect.
+        from business.models import Company
+        from business.serializers import CompanySerializer
+        companies = Company.objects.all()
+        serializer = CompanySerializer(companies, many=True)
         return Response(serializer.data)
-
-class ServiceViewSet(viewsets.ModelViewSet):
-    serializer_class = ServiceSerializer
-    
-    def get_permissions(self):
-        if self.action in ['list', 'retrieve']:
-            permission_classes = [permissions.AllowAny]
-        else:
-            permission_classes = [permissions.IsAuthenticated] # Custom logic applied in create
-        return [permission() for permission in permission_classes]
-
-    def get_queryset(self):
-        queryset = Service.objects.all()
-        empresa_id = self.request.query_params.get('empresa', None)
-        if empresa_id is not None:
-            queryset = queryset.filter(empresa__id=empresa_id)
-        return queryset
 
 class AppointmentViewSet(viewsets.ModelViewSet):
+    queryset = Appointment.objects.all()
     serializer_class = AppointmentSerializer
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
         user = self.request.user
-        if user.is_staff:
-            return Appointment.objects.all().order_by('fecha_hora_inicio')
-        elif getattr(user, 'is_company', False):
-            # Companies see appointments booked for their services
-            return Appointment.objects.filter(servicio__empresa=user).order_by('fecha_hora_inicio')
-        else:
-            # Clients see appointments they booked
-            return Appointment.objects.filter(cliente=user).order_by('fecha_hora_inicio')
+        if user.role == CustomUser.Role.CLIENT:
+            return Appointment.objects.filter(cliente=user)
+        elif user.company:
+            # Admins/Workers see their company's appointments
+            return Appointment.objects.filter(servicio__company=user.company)
+        return Appointment.objects.none()
 
-    def perform_create(self, serializer):
-        serializer.save()
-
-    @action(detail=False, methods=['get'])
+    @action(detail=False, methods=['GET'])
     def unavailable_times(self, request):
-        """
-        Returns a list of taken time slots for a specific date, company, and service duration.
-        Query params: empresa (id), date (YYYY-MM-DD), service (id)
-        """
         empresa_id = request.query_params.get('empresa')
         date_str = request.query_params.get('date')
         
         if not empresa_id or not date_str:
-            return Response({"error": "Missing parameters"}, status=status.HTTP_400_BAD_REQUEST)
-
-        try:
-            empresa = CustomUser.objects.get(id=empresa_id)
-            if not getattr(empresa, 'is_company', False):
-                return Response({"error": "User is not a company"}, status=status.HTTP_400_BAD_REQUEST)
-        except CustomUser.DoesNotExist:
-            return Response({"error": "Company not found"}, status=status.HTTP_404_NOT_FOUND)
-
-        # If the company allows concurrent appointments, no times are ever 'unavailable' due to overlap
-        if getattr(empresa, 'allow_concurrent_appointments', False):
-            return Response([])
-
-        target_date = parse_date(date_str)
-        if not target_date:
-            return Response({"error": "Invalid date format"}, status=status.HTTP_400_BAD_REQUEST)
-
-        # Get all appointments for this company on the target date
+            return Response({"detail": "empresa and date are required"}, status=400)
+            
         appointments = Appointment.objects.filter(
-            servicio__empresa=empresa,
-            fecha_hora_inicio__date=target_date,
+            servicio__company_id=empresa_id,
+            fecha_hora_inicio__date=date_str,
             estado__in=['PENDING', 'CONFIRMED']
         )
+        
+        from business.models import Company
+        empresa = Company.objects.get(id=empresa_id)
+        
+        # If concurrency is allowed, we don't block times
+        if empresa.allow_concurrent_appointments:
+            return Response([])
 
         unavailable = []
-        for appt in appointments:
-            # We return the exact time of the appointment as a simple string HH:MM
-            # The frontend can use this to disable the slots
+        for apt in appointments:
             unavailable.append({
-                "start": appt.fecha_hora_inicio.strftime('%H:%M'),
-                "end": appt.fecha_hora_fin.strftime('%H:%M')
+                'start': apt.fecha_hora_inicio.strftime('%H:%M'),
+                'end': apt.fecha_hora_fin.strftime('%H:%M'),
+                'appointment_id': apt.id,
+                'client_name': apt.cliente.first_name if apt.cliente else "Anónimo"
             })
-
+            
         return Response(unavailable)
-

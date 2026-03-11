@@ -1,81 +1,139 @@
 from rest_framework import serializers
 from django.db.models import Q
-from .models import CustomUser, Service, Appointment
+from .models import CustomUser, Appointment
+from business.models import Company, Service, BusinessHour
+from business.serializers import CompanySerializer, ServiceSerializer
 
 class CustomUserSerializer(serializers.ModelSerializer):
+    company_details = CompanySerializer(source='company', read_only=True)
+    is_company = serializers.BooleanField(write_only=True, required=False)
+    is_client = serializers.BooleanField(write_only=True, required=False)
+    company_name = serializers.CharField(write_only=True, required=False)
+    
     class Meta:
         model = CustomUser
-        fields = ['id', 'email', 'first_name', 'last_name', 'telefono', 'is_client', 'is_company', 'allow_concurrent_appointments', 'password']
+        fields = [
+            'id', 'email', 'first_name', 'last_name', 'telefono', 
+            'role', 'company', 'company_details', 'is_company', 'is_client', 'company_name', 'password'
+        ]
         extra_kwargs = {'password': {'write_only': True}}
+
+    def to_representation(self, instance):
+        ret = super().to_representation(instance)
+        # Add boolean helpers for frontend backward compatibility
+        ret['is_company'] = instance.role in [CustomUser.Role.ADMIN, CustomUser.Role.WORKER]
+        ret['is_client'] = instance.role == CustomUser.Role.CLIENT
         
+        # Flatten company settings for backward compatibility
+        if instance.company:
+            ret['calendar_interval'] = instance.company.calendar_interval
+            ret['allow_concurrent_appointments'] = instance.company.allow_concurrent_appointments
+            ret['work_start'] = instance.company.work_start
+            ret['work_end'] = instance.company.work_end
+            ret['working_days'] = instance.company.working_days
+            ret['horarios'] = instance.company.horarios.all().values('id', 'dia', 'hora_inicio', 'hora_fin')
+        
+        return ret
+
+    def update(self, instance, validated_data):
+        # Handle nested company updates if provided directly or flattened
+        company_data = {}
+        for field in ['calendar_interval', 'allow_concurrent_appointments', 'work_start', 'work_end', 'working_days']:
+            if field in validated_data:
+                company_data[field] = validated_data.pop(field)
+        
+        if company_data and instance.company:
+            for attr, value in company_data.items():
+                setattr(instance.company, attr, value)
+            instance.company.save()
+            
+        return super().update(instance, validated_data)
+
     def create(self, validated_data):
+        is_company = validated_data.pop('is_company', False)
+        is_client = validated_data.pop('is_client', True)
+        company_name = validated_data.pop('company_name', None)
+        
+        # Determine role
+        role = CustomUser.Role.CLIENT
+        if is_company:
+            role = CustomUser.Role.ADMIN
+        
+        company = None
+        if role == CustomUser.Role.ADMIN:
+            # Create a company automatically
+            from business.models import Company
+            company = Company.objects.create(
+                name=company_name or validated_data.get('first_name', 'Mi Empresa'),
+                email=validated_data.get('email')
+            )
+
         user = CustomUser.objects.create_user(
             email=validated_data['email'],
             password=validated_data['password'],
             first_name=validated_data.get('first_name', ''),
             last_name=validated_data.get('last_name', ''),
             telefono=validated_data.get('telefono', ''),
-            is_company=validated_data.get('is_company', False),
-            is_client=validated_data.get('is_client', True),
-            allow_concurrent_appointments=validated_data.get('allow_concurrent_appointments', False),
-            username=validated_data['email'] # username is required by AbstractUser but we use email
+            role=role,
+            company=company,
+            username=validated_data['email']
         )
         return user
-
-class _CompanyDetailsSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = CustomUser
-        fields = ['id', 'first_name', 'last_name', 'email']
-
-class ServiceSerializer(serializers.ModelSerializer):
-    empresa_detalles = _CompanyDetailsSerializer(source='empresa', read_only=True)
-
-    class Meta:
-        model = Service
-        fields = '__all__'
-        read_only_fields = ['empresa']
-
-    def create(self, validated_data):
-        # Automatically set the company to the logged-in user if they are a company
-        user = self.context['request'].user
-        validated_data['empresa'] = user
-        return super().create(validated_data)
 
 class AppointmentSerializer(serializers.ModelSerializer):
     cliente_detalles = CustomUserSerializer(source='cliente', read_only=True)
     servicio_detalles = ServiceSerializer(source='servicio', read_only=True)
+    empleado_detalles = CustomUserSerializer(source='empleado', read_only=True)
     
     class Meta:
         model = Appointment
         fields = '__all__'
-        read_only_fields = ['cliente', 'estado'] # cliente is auto-assigned from request.user
+        read_only_fields = ['cliente', 'estado']
 
     def validate(self, data):
-        """
-        Check that the appointment does not overlap with an existing one
-        if the company does not allow concurrent appointments.
-        """
         servicio = data.get('servicio')
         fecha_inicio = data.get('fecha_hora_inicio')
         fecha_fin = data.get('fecha_hora_fin')
 
-        # We need all 3 to validate
         if not servicio or not fecha_inicio or not fecha_fin:
             return data
 
-        empresa = servicio.empresa
+        empresa = servicio.company
+        
+        # 1. Validate against BusinessHour tramos
+        py_weekday = fecha_inicio.weekday()
+        bh_day = (py_weekday + 1) % 7
+        
+        horarios = BusinessHour.objects.filter(company=empresa, dia=bh_day)
+        
+        if not horarios.exists():
+            raise serializers.ValidationError(
+                f"La empresa no tiene horario configurado para el {fecha_inicio.strftime('%A')}."
+            )
+        
+        appt_start_time = fecha_inicio.time()
+        appt_end_time = fecha_fin.time()
+        
+        is_within_hours = False
+        for h in horarios:
+            if appt_start_time >= h.hora_inicio and appt_end_time <= h.hora_fin:
+                is_within_hours = True
+                break
+        
+        if not is_within_hours:
+            raise serializers.ValidationError(
+                "La cita está fuera del horario laboral de la empresa para este día."
+            )
+
+        # 2. Validate concurrency
         if not empresa.allow_concurrent_appointments:
-            # Check for any overlapping appointments for this company
-            # Overlap condition:
-            # (NewStart < OldEnd) AND (NewEnd > OldStart)
             overlapping_appointments = Appointment.objects.filter(
-                servicio__empresa=empresa,
+                servicio__company=empresa,
                 estado__in=['PENDING', 'CONFIRMED']
             ).filter(
                 Q(fecha_hora_inicio__lt=fecha_fin) & Q(fecha_hora_fin__gt=fecha_inicio)
             )
 
-            # If this is an update, exclude the current appointment from the check
             if self.instance:
                 overlapping_appointments = overlapping_appointments.exclude(pk=self.instance.pk)
 
@@ -87,7 +145,6 @@ class AppointmentSerializer(serializers.ModelSerializer):
         return data
 
     def create(self, validated_data):
-        # Automatically set the client to the logged-in user
         user = self.context['request'].user
         validated_data['cliente'] = user
         return super().create(validated_data)
