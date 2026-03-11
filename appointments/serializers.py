@@ -24,14 +24,17 @@ class CustomUserSerializer(serializers.ModelSerializer):
         ret['is_company'] = instance.role in [CustomUser.Role.ADMIN, CustomUser.Role.WORKER]
         ret['is_client'] = instance.role == CustomUser.Role.CLIENT
         
+        # Determine the effective company for representation
+        company = instance.company
+        
         # Flatten company settings for backward compatibility
-        if instance.company:
-            ret['calendar_interval'] = instance.company.calendar_interval
-            ret['allow_concurrent_appointments'] = instance.company.allow_concurrent_appointments
-            ret['work_start'] = instance.company.work_start
-            ret['work_end'] = instance.company.work_end
-            ret['working_days'] = instance.company.working_days
-            ret['horarios'] = instance.company.horarios.all().values('id', 'dia', 'hora_inicio', 'hora_fin')
+        if company:
+            ret['calendar_interval'] = company.calendar_interval
+            ret['allow_concurrent_appointments'] = company.allow_concurrent_appointments
+            ret['work_start'] = company.work_start
+            ret['work_end'] = company.work_end
+            ret['working_days'] = company.working_days
+            ret['horarios'] = company.horarios.all().values('id', 'dia', 'hora_inicio', 'hora_fin')
         
         return ret
 
@@ -68,16 +71,27 @@ class CustomUserSerializer(serializers.ModelSerializer):
                 email=validated_data.get('email')
             )
 
-        user = CustomUser.objects.create_user(
-            email=validated_data['email'],
-            password=validated_data['password'],
-            first_name=validated_data.get('first_name', ''),
-            last_name=validated_data.get('last_name', ''),
-            telefono=validated_data.get('telefono', ''),
-            role=role,
-            company=company,
-            username=validated_data['email']
-        )
+        if role == CustomUser.Role.ADMIN:
+            from business.models import Manager
+            user = Manager.objects.create_user(
+                email=validated_data['email'],
+                password=validated_data['password'],
+                first_name=validated_data.get('first_name', ''),
+                last_name=validated_data.get('last_name', ''),
+                telefono=validated_data.get('telefono', ''),
+                username=validated_data['email'],
+                company=company
+            )
+        else:
+            user = CustomUser.objects.create_user(
+                email=validated_data['email'],
+                password=validated_data['password'],
+                first_name=validated_data.get('first_name', ''),
+                last_name=validated_data.get('last_name', ''),
+                telefono=validated_data.get('telefono', ''),
+                username=validated_data['email']
+            )
+
         return user
 
 class AppointmentSerializer(serializers.ModelSerializer):

@@ -47,9 +47,11 @@ class AppointmentViewSet(viewsets.ModelViewSet):
         user = self.request.user
         if user.role == CustomUser.Role.CLIENT:
             return Appointment.objects.filter(cliente=user)
-        elif user.company:
+        
+        company = user.company
+        if company:
             # Admins/Workers see their company's appointments
-            return Appointment.objects.filter(servicio__company=user.company)
+            return Appointment.objects.filter(servicio__company=company)
         return Appointment.objects.none()
 
     @action(detail=False, methods=['GET'])

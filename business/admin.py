@@ -19,12 +19,12 @@ class BusinessHourAdmin(admin.ModelAdmin):
 
 @admin.register(Manager)
 class ManagerAdmin(admin.ModelAdmin):
-    list_display = ('user', 'company')
-    list_filter = ('company',)
-    search_fields = ('user__email', 'company__name')
+    list_display = ('email', 'first_name', 'last_name', 'empresa')
+    search_fields = ('email', 'first_name', 'last_name', 'empresa__name')
+    list_filter = ('empresa',)
 
 @admin.register(Employee)
 class EmployeeAdmin(admin.ModelAdmin):
-    list_display = ('user', 'company', 'manager')
-    list_filter = ('company', 'manager')
-    search_fields = ('user__email', 'company__name', 'manager__user__first_name')
+    list_display = ('email', 'first_name', 'last_name', 'empresa', 'responsable')
+    search_fields = ('email', 'first_name', 'last_name', 'empresa__name', 'responsable__first_name')
+    list_filter = ('empresa', 'responsable')

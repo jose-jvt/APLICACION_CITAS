@@ -1,4 +1,5 @@
 from django.db import models
+from appointments.models import CustomUser
 
 class Company(models.Model):
     name = models.CharField(max_length=255)
@@ -39,17 +40,23 @@ class BusinessHour(models.Model):
     def __str__(self):
         return f"{self.company.name} - Día {self.dia}: {self.hora_inicio}-{self.hora_fin}"
 
-class Manager(models.Model):
-    user = models.OneToOneField('appointments.CustomUser', on_delete=models.CASCADE, related_name='manager_profile')
-    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name='managers')
+class Manager(CustomUser):
+    empresa = models.ForeignKey(Company, on_delete=models.CASCADE, related_name='managers')
+    
+    class Meta:
+        verbose_name = "Manager"
+        verbose_name_plural = "Managers"
     
     def __str__(self):
-        return f"Jefe: {self.user.first_name} ({self.company.name})"
+        return f"Jefe: {self.first_name} ({self.empresa.name})"
 
-class Employee(models.Model):
-    user = models.OneToOneField('appointments.CustomUser', on_delete=models.CASCADE, related_name='employee_profile')
-    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name='employees')
-    manager = models.ForeignKey(Manager, on_delete=models.SET_NULL, null=True, blank=True, related_name='subordinates')
+class Employee(CustomUser):
+    empresa = models.ForeignKey(Company, on_delete=models.CASCADE, related_name='employees')
+    responsable = models.ForeignKey(Manager, on_delete=models.SET_NULL, null=True, blank=True, related_name='subordinates')
     
+    class Meta:
+        verbose_name = "Empleado"
+        verbose_name_plural = "Empleados"
+        
     def __str__(self):
-        return f"Trabajador: {self.user.first_name} ({self.company.name})"
+        return f"Trabajador: {self.first_name} ({self.empresa.name})"

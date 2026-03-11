@@ -9,16 +9,31 @@ class CustomUser(AbstractUser):
 
     email = models.EmailField(unique=True)
     telefono = models.CharField(max_length=20, blank=True, null=True)
-    role = models.CharField(max_length=20, choices=Role.choices, default=Role.CLIENT)
     
-    # Association with a company (for ADMIN and WORKER)
-    company = models.ForeignKey('business.Company', on_delete=models.SET_NULL, null=True, blank=True, related_name='users')
+    @property
+    def role(self):
+        """Returns the user role based on their subclass/link."""
+        if hasattr(self, 'manager'):
+            return self.Role.ADMIN
+        if hasattr(self, 'employee'):
+            return self.Role.WORKER
+        return self.Role.CLIENT
+
+    @property
+    def company(self):
+        """Returns the associated company through the manager or employee subclass."""
+        if hasattr(self, 'manager'):
+            return self.manager.empresa
+        if hasattr(self, 'employee'):
+            return self.employee.empresa
+        return None
     
     USERNAME_FIELD = 'email'
     REQUIRED_FIELDS = ['username', 'first_name', 'last_name']
     
     def __str__(self):
-        return f"{self.email} ({self.get_role_display()})"
+        role_label = dict(self.Role.choices).get(self.role, self.role)
+        return f"{self.email} ({role_label})"
 
 class Appointment(models.Model):
     class Status(models.TextChoices):

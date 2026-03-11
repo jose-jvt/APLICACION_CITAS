@@ -24,16 +24,21 @@ class CompanySerializer(serializers.ModelSerializer):
         ]
 
 class ManagerSerializer(serializers.ModelSerializer):
-    user_email = serializers.EmailField(source='user.email', read_only=True)
-    
     class Meta:
         model = Manager
-        fields = ['id', 'user', 'user_email', 'company']
+        fields = ['id', 'email', 'first_name', 'last_name', 'telefono', 'empresa', 'password']
+        extra_kwargs = {'password': {'write_only': True}}
+
+    def create(self, validated_data):
+        return Manager.objects.create_user(**validated_data)
 
 class EmployeeSerializer(serializers.ModelSerializer):
-    user_email = serializers.EmailField(source='user.email', read_only=True)
-    manager_name = serializers.CharField(source='manager.user.first_name', read_only=True)
+    responsable_name = serializers.CharField(source='responsable.first_name', read_only=True)
     
     class Meta:
         model = Employee
-        fields = ['id', 'user', 'user_email', 'company', 'manager', 'manager_name']
+        fields = ['id', 'email', 'first_name', 'last_name', 'telefono', 'empresa', 'responsable', 'responsable_name', 'password']
+        extra_kwargs = {'password': {'write_only': True}}
+
+    def create(self, validated_data):
+        return Employee.objects.create_user(**validated_data)
